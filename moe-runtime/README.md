@@ -71,12 +71,21 @@ The blueprint's "Exact Coding Order" (section 66) and first coding prompt
 structures, registry + discovery, cache policies, predictor, synthetic harness.
 
 1. **Wire GGUF discovery into llama.cpp** — done: `llama_moe_build_registry()`
-   feeds real tensor names/offsets from the GGUF loader through
-   `expert_descriptor_from_tensor()` at model load, behind `--moe-runtime`.
-2. **Add router instrumentation** — record selected experts during decode and
-   prove (deterministic test) that enabling tracking does not change logits.
-   This needs value readback in the decode path, validated against a real MoE
-   GGUF model (and, for the full target, a Vulkan SDK build) — next step.
+   feeds real tensor names/offsets/shapes/quant types from the GGUF loader
+   through `discover_experts_in_tensor()` at model load, behind `--moe-runtime`.
+   Handles packed 3D experts (`ffn_*_exps.weight` [n_embd, ffn, n_expert]),
+   legacy per-expert split (`ffn_*_exps.{E}.weight`), and `_shexp` shared
+   experts. Verified on Qwen1.5-MoE-A2.7B: **1440 routed experts across 24
+   layers**; deterministic test confirms identical output with the flag on/off.
+2. **Add router instrumentation** (decode-time selected-expert readback) — next
+   step. The registry is the current "tracking" surface; value readback of the
+   I32 `selected_experts` tensor was attempted but reverted: marking 24 I32
+   graph intermediates as outputs (`ggml_build_forward_expand`) corrupted
+   gallocr's buffer allocation (STATUS_HEAP_CORRUPTION, repeating expert IDs
+   across layers). A follow-up should read the IDs via a different channel
+   (e.g. a dedicated eval callback, or recording from the F32 router `weights`
+   tensor that is already a proper graph output), validated against a real MoE
+   GGUF model — and, for the full target, a Vulkan SDK build.
 3. **Vulkan physical-device enumeration** (Phase 1) + capability reporting.
 4. **`ComputeDevice` Vulkan implementation** + static multi-GPU placement
    (Phases 2, 6) — the first major correctness milestone.
