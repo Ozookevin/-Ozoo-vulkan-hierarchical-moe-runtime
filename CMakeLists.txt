@@ -218,6 +218,7 @@ endif()
 # build the library
 #
 
+add_subdirectory(moe-runtime)
 add_subdirectory(src)
 
 #

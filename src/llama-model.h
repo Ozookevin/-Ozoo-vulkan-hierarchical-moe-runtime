@@ -18,6 +18,8 @@ struct llama_cparams;
 struct llama_ubatch;
 struct llama_model_loader;
 
+namespace moe { class ExpertRegistry; }
+
 // available models
 enum llm_type {
     LLM_TYPE_UNKNOWN,
@@ -677,6 +679,11 @@ struct llama_model {
 
     int64_t t_load_us  = 0;
     int64_t t_start_us = 0;
+
+    // Experimental hierarchical MoE runtime: authoritative routed-expert
+    // registry, populated at load time when llama_model_params::moe_runtime is
+    // set. Nullptr otherwise.
+    std::unique_ptr<moe::ExpertRegistry> moe_registry;
 
     explicit llama_model(const llama_model_params & params);
     virtual ~llama_model();
