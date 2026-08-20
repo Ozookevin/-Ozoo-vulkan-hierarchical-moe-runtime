@@ -1,3 +1,178 @@
+# Vulkan Hierarchical MoE Runtime
+
+This repository is an experimental Vulkan-first fork of [llama.cpp](https://github.com/ggml-org/llama.cpp) for running very large Mixture-of-Experts (MoE) models across multiple GPUs, host RAM, and SSD-backed storage.
+
+The project was built and tested on a Windows system with an AMD Radeon Pro V620 and an AMD Radeon RX 7900 XTX. Its primary acceptance test is an OpenAI GPT-OSS 120B Q4 model whose 62.8 GB GGUF is larger than the available combined VRAM.
+
+## What this fork adds
+
+The runtime treats model memory as a hierarchy:
+
+```text
+SSD / memory-mapped GGUF
+          ↓ predictive prefetch
+Host RAM expert cache
+          ↓ bounded upload
+Vulkan GPU 0 cache  ⇄  Vulkan GPU 1 cache
+          ↓
+Expert computation on the GPU that owns the expert
+```
+
+- Per-device persistent GPU expert slots with LRU/predictive eviction.
+- Ordered multi-GPU placement with configurable reserves and expert work weights.
+- Host-RAM staging and mmap/SSD backing for models larger than VRAM.
+- Router observation, transition prediction, bounded asynchronous prefetch, and useful/wasted prediction metrics.
+- Resident-expert execution: an expert already on a secondary GPU is computed there; it is not copied to the primary GPU merely because that GPU is designated “main.”
+- Prometheus telemetry, per-device execution counters, GPU-to-GPU transfer counters, and optional JSONL router traces.
+- Native Python/Tkinter “Tinker” control panel for GPU selection, cache tiers, predictor settings, API configuration, logs, metrics, and chat.
+- OpenAI-compatible `llama-server` integration for Open WebUI.
+
+The feature is opt-in. Vanilla llama.cpp behavior remains unchanged unless `--moe-runtime` or `--moe-config` is used.
+
+## Verified results
+
+On the GPT-OSS 120B Q4 test model:
+
+| Test | Result |
+| --- | ---: |
+| Model size | 62.8 GB |
+| Vulkan devices | V620 + RX 7900 XTX |
+| Stable profile | 24 GPU slots/layer, 8 GiB host cache |
+| Cold generation | ~0.7–0.8 tok/s |
+| Warm generation | ~5.9 tok/s; best observed ~6.5 tok/s |
+| GPU→GPU expert transfers | 0 bytes |
+| Warm SSD reads | 0 bytes |
+| Device execution | balanced across both GPUs |
+
+The cold request pays the cost of bringing relevant experts into the hierarchy. Subsequent requests reuse the persistent GPU cache. In one warm measurement, the third request reached 6.55 tok/s with zero additional SSD reads and 1,454 GPU-resident expert hits.
+
+These numbers are hardware- and model-specific; they are measurements, not performance guarantees.
+
+## Quick start on the tested system
+
+Build with Visual Studio 2022 and CMake. The Vulkan backend must be enabled in the normal llama.cpp configuration. The resulting binaries are placed under `build/bin/Release/`.
+
+Example server launch for the tested 120B model:
+
+```powershell
+E:\moe-runtime\llama.cpp\build\bin\Release\llama-server.exe `
+  -m F:\models\gpt-oss-120b-Q4_K_M.gguf `
+  --device Vulkan1,Vulkan0 `
+  --split-mode layer `
+  --tensor-split 1,1 `
+  --main-gpu 0 `
+  -ngl 99 `
+  --cpu-moe `
+  --moe-config E:\moe-runtime\llama.cpp\build\moe-cache-host1.runtime.yaml `
+  --host 127.0.0.1 `
+  --port 18081 `
+  --metrics
+```
+
+The profile used for the warm benchmark is:
+
+```yaml
+runtime:
+  backend: vulkan
+moe:
+  enabled: true
+  predictor:
+    type: transition
+    top_k: 0              # use the model's routed top-k
+    lookahead_layers: 2
+    max_queue_depth: 64
+    max_age_events: 8
+  cache:
+    policy: predictive_lru
+    slots_per_layer: 24
+  host_cache:
+    max_gb: 8
+  storage:
+    backend: mmap
+  telemetry:
+    enabled: true
+```
+
+## Open WebUI and API
+
+Use this OpenAI-compatible base URL in Open WebUI:
+
+```text
+http://127.0.0.1:18081/v1
+```
+
+The server supports `/v1/models`, non-streaming and streaming `/v1/chat/completions`, optional API keys, CORS, and `/metrics`.
+
+## Tinker GUI
+
+Launch the native desktop control panel:
+
+```powershell
+python tools/moe-tinker/tinker.py
+```
+
+It provides:
+
+- Primary GPU and ordered secondary GPU selection.
+- Split mode, tensor split, GPU layers, and context size.
+- GPU cache slots, VRAM reserves, host cache size, and storage path.
+- Predictor type, top-k, lookahead, queue depth, and expiry age.
+- OpenAI host/port/API-key settings.
+- Local chat, live logs, Prometheus metrics, and optional JSONL trace-file selection.
+
+## Trace export
+
+Add a trace path to the runtime YAML:
+
+```yaml
+moe:
+  telemetry:
+    trace_path: E:\\traces\\gpt-oss-120b.jsonl
+```
+
+The recorder writes append-only JSONL router events containing token index, layer, selected expert IDs, and router scores. It is observational and cannot change model output.
+
+## Building and testing
+
+The standalone runtime has no Vulkan dependency and can be built independently:
+
+```powershell
+cmake -S moe-runtime -B moe-runtime/build
+cmake --build moe-runtime/build --config Release
+ctest --test-dir moe-runtime/build -C Release --output-on-failure
+```
+
+The configured suite contains nine tests covering expert discovery, cache policies, host/storage tiers, predictor behavior, configuration, router observation, and runtime placement. The native Tinker tests can be run with:
+
+```powershell
+python -m unittest discover -s tools/moe-tinker -p "test_*.py"
+```
+
+## Architecture and source map
+
+| Area | Location |
+| --- | --- |
+| Runtime configuration and policies | `moe-runtime/include/moe/`, `moe-runtime/src/` |
+| Expert registry/discovery | `src/llama-moe.*`, `moe-runtime/*expert*` |
+| GPU cache and graph integration | `src/llama-context.cpp`, `src/llama-graph.cpp` |
+| Router observation/prediction | `moe-runtime/*router*`, `moe-runtime/*predictor*` |
+| Storage and host tier | `moe-runtime/*mmap*`, `moe-runtime/*host_cache*` |
+| Server metrics/API | `tools/server/server-task.cpp`, `tools/server/server-context.cpp` |
+| Native control panel | `tools/moe-tinker/` |
+| Design specification | `moe-runtime/README.md` and the project blueprint |
+
+## Findings and limitations
+
+- A larger cache is not automatically faster: 32 slots/layer was less reliable at server startup on the test machine, while 24 slots/layer was stable and fast.
+- More aggressive prediction (`lookahead_layers: 4`, `top_k: 4`) increased cold latency without improving warm throughput for GPT-OSS 120B. The conservative predictor profile is currently preferred.
+- Host RAM is a staging tier, not a replacement for VRAM. Some CPU address space remains because the GGUF is memory-mapped and larger than available VRAM.
+- The current optimization target is warm decode throughput and avoiding repeated SSD reads. Cold-start performance remains inherently slower.
+- Architecture adapters and graph variants that do not expose cacheable routed expert tensors retain llama.cpp’s stock execution path.
+
+## Upstream llama.cpp
+
+The remainder of this document contains the upstream llama.cpp project documentation and conventions. The upstream project provides the GGUF loader, tokenizer, model implementations, Vulkan backend, CLI, server, quantization formats, and general hardware support on which this runtime is built.
+
 # llama.cpp
 
 ![llama](https://raw.githubusercontent.com/ggml-org/llama.brand/refs/heads/master/cover/llama-cpp/cover-llama-cpp-dark.svg)
