@@ -7541,7 +7541,19 @@ static void ggml_vk_instance_init() {
                         new_priority = driver_priorities[new_driver.driverID];
                     }
 
-                    if (new_priority < old_priority) {
+                    // Multiple installed versions of the same proprietary driver can expose the
+                    // same physical device on Windows. Driver-ID priority cannot distinguish them,
+                    // so prefer the newer driver instead of keeping whichever ICD the loader
+                    // enumerated first. Keeping the stale ICD can make device creation or shader
+                    // compilation fail even though the newer ICD supports the GPU.
+                    const bool same_driver_newer =
+                        new_priority == old_priority &&
+                        new_driver.driverID == old_driver.driverID &&
+                        (new_props.properties.driverVersion > old_props.properties.driverVersion ||
+                         (new_props.properties.driverVersion == old_props.properties.driverVersion &&
+                          new_props.properties.apiVersion > old_props.properties.apiVersion));
+
+                    if (new_priority < old_priority || same_driver_newer) {
                         auto r = std::remove(vk_instance.device_indices.begin(), vk_instance.device_indices.end(), *old_device);
                         vk_instance.device_indices.erase(r, vk_instance.device_indices.end());
                         vk_instance.device_indices.push_back(i);

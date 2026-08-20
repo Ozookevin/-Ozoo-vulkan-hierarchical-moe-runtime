@@ -496,6 +496,8 @@ struct server_task_result_metrics : server_task_result {
     int n_tasks_deferred;
 
     server_metrics metrics;
+    llama_moe_runtime_metrics moe_metrics = {};
+    bool has_moe_metrics = false;
 
     // while we can also use std::vector<server_slot> this requires copying the slot object which can be quite messy
     // therefore, we use json to temporarily store the slot.to_json() result

@@ -70,11 +70,27 @@ bool Config::load(const std::string & text, RuntimeConfig & out, std::string & e
         }
         if (full == "moe.scheduler.policy") { out.moe.scheduler.policy = value; return true; }
         if (full == "moe.predictor.type") { out.moe.predictor.type = value; return true; }
+        if (full == "moe.predictor.top_k") {
+            uint64_t v; if (!parse_u64(value, v)) { error = "invalid int: " + full; return false; }
+            out.moe.predictor.top_k = v; return true;
+        }
         if (full == "moe.predictor.lookahead_layers") {
             int v; if (!parse_int(value, v)) { error = "invalid int: " + full; return false; }
             out.moe.predictor.lookahead_layers = v; return true;
         }
+        if (full == "moe.predictor.max_queue_depth") {
+            uint64_t v; if (!parse_u64(value, v)) { error = "invalid int: " + full; return false; }
+            out.moe.predictor.max_queue_depth = v; return true;
+        }
+        if (full == "moe.predictor.max_age_events") {
+            uint64_t v; if (!parse_u64(value, v)) { error = "invalid int: " + full; return false; }
+            out.moe.predictor.max_age_events = v; return true;
+        }
         if (full == "moe.cache.policy") { out.moe.cache.policy = value; return true; }
+        if (full == "moe.cache.slots_per_layer") {
+            uint64_t v; if (!parse_u64(value, v)) { error = "invalid int: " + full; return false; }
+            out.moe.cache.slots_per_layer = v; return true;
+        }
         if (full == "moe.devices.auto_discover") {
             bool b; if (!parse_bool(value, b)) { error = "invalid bool: " + full; return false; }
             out.moe.devices.auto_discover = b; return true;
@@ -84,10 +100,12 @@ bool Config::load(const std::string & text, RuntimeConfig & out, std::string & e
             out.moe.host_cache.max_gb = v; return true;
         }
         if (full == "moe.storage.backend") { out.moe.storage.backend = value; return true; }
+        if (full == "moe.storage.path") { out.moe.storage.path = value; return true; }
         if (full == "moe.telemetry.enabled") {
             bool b; if (!parse_bool(value, b)) { error = "invalid bool: " + full; return false; }
             out.moe.telemetry.enabled = b; return true;
         }
+        if (full == "moe.telemetry.trace_path") { out.moe.telemetry.trace_path = value; return true; }
         return true;  // unknown key: ignore
     };
 
@@ -101,6 +119,9 @@ bool Config::load(const std::string & text, RuntimeConfig & out, std::string & e
         } else if (key == "reserve_vram_mb") {
             uint64_t v; if (!parse_u64(value, v)) { error = "invalid reserve_vram_mb"; return false; }
             cur_override.reserve_vram_mb = v;
+        } else if (key == "expert_weight") {
+            uint64_t v; if (!parse_u64(value, v)) { error = "invalid expert_weight"; return false; }
+            cur_override.expert_weight = v;
         }
         return true;  // unknown override field: ignore
     };

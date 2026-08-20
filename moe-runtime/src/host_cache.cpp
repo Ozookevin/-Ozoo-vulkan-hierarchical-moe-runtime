@@ -19,7 +19,8 @@ uint64_t HostExpertCache::resident_bytes(ExpertID id) const {
     return it == resident_.end() ? 0 : it->second;
 }
 
-bool HostExpertCache::admit(ExpertID id, uint64_t bytes, uint64_t token) {
+bool HostExpertCache::admit(ExpertID id, uint64_t bytes, uint64_t token,
+                            std::vector<ExpertID> * evicted) {
     if (contains(id)) {
         touch(id, token);
         return true;
@@ -37,6 +38,7 @@ bool HostExpertCache::admit(ExpertID id, uint64_t bytes, uint64_t token) {
         }
         auto victim = policy_->choose_eviction(views);
         if (!victim) break;  // policy refused; cannot make room
+        if (evicted) evicted->push_back(*victim);
         evict(*victim);
     }
 

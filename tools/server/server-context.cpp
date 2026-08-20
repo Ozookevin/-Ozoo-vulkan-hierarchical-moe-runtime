@@ -2442,6 +2442,7 @@ private:
                     res->n_processing_slots  = n_processing_slots;
                     res->n_tasks_deferred    = queue_tasks.queue_tasks_deferred_size();
                     res->metrics             = metrics;
+                    res->has_moe_metrics     = llama_context_get_moe_metrics(ctx_tgt, &res->moe_metrics);
 
                     if (task.metrics_reset_bucket) {
                         metrics.reset_bucket();

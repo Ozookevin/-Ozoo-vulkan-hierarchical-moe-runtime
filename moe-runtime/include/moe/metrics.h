@@ -1,11 +1,11 @@
 #pragma once
 
 #include <cstdint>
+#include <mutex>
 
 namespace moe {
 
-// Counter set for the MoE runtime (blueprint section 52). Not thread-safe by
-// design: version 1 targets a single request / single sequence.
+// Counter set for the MoE runtime (blueprint section 52).
 struct MoEMetrics {
     uint64_t gpu_hits = 0;
     uint64_t ram_hits = 0;
@@ -41,31 +41,32 @@ struct MoEMetrics {
 // Thin accumulator over MoEMetrics.
 class Metrics {
 public:
-    void reset() { m_.reset(); }
-    const MoEMetrics & snapshot() const { return m_; }
+    void reset() { std::lock_guard<std::mutex> lock(mutex_); m_.reset(); }
+    MoEMetrics snapshot() const { std::lock_guard<std::mutex> lock(mutex_); return m_; }
 
-    void record_gpu_hit() { ++m_.gpu_hits; }
-    void record_ram_hit() { ++m_.ram_hits; }
-    void record_storage_miss() { ++m_.storage_misses; }
-    void record_prefetch_requested() { ++m_.prefetch_requested; }
-    void record_prefetch_useful() { ++m_.prefetch_useful; }
-    void record_prefetch_wasted() { ++m_.prefetch_wasted; }
-    void record_prefetch_cancelled() { ++m_.prefetch_cancelled; }
-    void record_eviction() { ++m_.evictions; }
-    void record_reload() { ++m_.reloads; }
-    void record_thrash() { ++m_.thrash_events; }
+    void record_gpu_hit() { std::lock_guard<std::mutex> lock(mutex_); ++m_.gpu_hits; }
+    void record_ram_hit() { std::lock_guard<std::mutex> lock(mutex_); ++m_.ram_hits; }
+    void record_storage_miss() { std::lock_guard<std::mutex> lock(mutex_); ++m_.storage_misses; }
+    void record_prefetch_requested() { std::lock_guard<std::mutex> lock(mutex_); ++m_.prefetch_requested; }
+    void record_prefetch_useful() { std::lock_guard<std::mutex> lock(mutex_); ++m_.prefetch_useful; }
+    void record_prefetch_wasted() { std::lock_guard<std::mutex> lock(mutex_); ++m_.prefetch_wasted; }
+    void record_prefetch_cancelled() { std::lock_guard<std::mutex> lock(mutex_); ++m_.prefetch_cancelled; }
+    void record_eviction() { std::lock_guard<std::mutex> lock(mutex_); ++m_.evictions; }
+    void record_reload() { std::lock_guard<std::mutex> lock(mutex_); ++m_.reloads; }
+    void record_thrash() { std::lock_guard<std::mutex> lock(mutex_); ++m_.thrash_events; }
 
-    void add_bytes_storage_read(uint64_t b) { m_.bytes_storage_read += b; }
-    void add_bytes_host_to_gpu(uint64_t b) { m_.bytes_host_to_gpu += b; }
-    void add_bytes_gpu_to_host(uint64_t b) { m_.bytes_gpu_to_host += b; }
-    void add_bytes_gpu_to_gpu(uint64_t b) { m_.bytes_gpu_to_gpu += b; }
+    void add_bytes_storage_read(uint64_t b) { std::lock_guard<std::mutex> lock(mutex_); m_.bytes_storage_read += b; }
+    void add_bytes_host_to_gpu(uint64_t b) { std::lock_guard<std::mutex> lock(mutex_); m_.bytes_host_to_gpu += b; }
+    void add_bytes_gpu_to_host(uint64_t b) { std::lock_guard<std::mutex> lock(mutex_); m_.bytes_gpu_to_host += b; }
+    void add_bytes_gpu_to_gpu(uint64_t b) { std::lock_guard<std::mutex> lock(mutex_); m_.bytes_gpu_to_gpu += b; }
 
-    void add_storage_wait_ms(double v) { m_.storage_wait_ms += v; }
-    void add_transfer_wait_ms(double v) { m_.transfer_wait_ms += v; }
-    void add_queue_wait_ms(double v) { m_.queue_wait_ms += v; }
-    void add_compute_ms(double v) { m_.compute_ms += v; }
+    void add_storage_wait_ms(double v) { std::lock_guard<std::mutex> lock(mutex_); m_.storage_wait_ms += v; }
+    void add_transfer_wait_ms(double v) { std::lock_guard<std::mutex> lock(mutex_); m_.transfer_wait_ms += v; }
+    void add_queue_wait_ms(double v) { std::lock_guard<std::mutex> lock(mutex_); m_.queue_wait_ms += v; }
+    void add_compute_ms(double v) { std::lock_guard<std::mutex> lock(mutex_); m_.compute_ms += v; }
 
 private:
+    mutable std::mutex mutex_;
     MoEMetrics m_;
 };
 

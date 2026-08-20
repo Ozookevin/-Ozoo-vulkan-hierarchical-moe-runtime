@@ -121,7 +121,14 @@ void ExpertRegistry::set_pinned(ExpertID id, bool pinned) {
 }
 
 void ExpertRegistry::add_resident_location(ExpertID id, MemoryLocation loc) {
-    get_mutable(id).resident_locations.push_back(loc);
+    auto & locations = get_mutable(id).resident_locations;
+    for (auto & existing : locations) {
+        if (existing.type == loc.type && existing.device_id == loc.device_id) {
+            existing = loc;
+            return;
+        }
+    }
+    locations.push_back(loc);
 }
 
 void ExpertRegistry::remove_resident_location(ExpertID id, MemoryLocation::Type type, int device_id) {

@@ -1518,7 +1518,7 @@ json server_task_result_metrics::to_json() {
 
 // metrics definition: https://prometheus.io/docs/practices/naming/#metric-names
 std::string server_task_result_metrics::to_metrics() {
-    const std::vector<metric_item> counters = {
+    std::vector<metric_item> counters = {
         {
             "prompt_tokens_total",
             "Number of prompt tokens processed, excluding cached tokens",
@@ -1562,7 +1562,28 @@ std::string server_task_result_metrics::to_metrics() {
         },
     };
 
-    const std::vector<metric_item> gauges = {
+    if (has_moe_metrics) {
+        counters.insert(counters.end(), {
+            { "moe_router_events_total", "MoE router decisions observed", (double) moe_metrics.router_events },
+            { "moe_gpu_hits_total", "MoE expert decisions already resident on a GPU", (double) moe_metrics.gpu_hits },
+            { "moe_ram_hits_total", "MoE expert decisions served from host RAM", (double) moe_metrics.ram_hits },
+            { "moe_storage_misses_total", "MoE expert decisions requiring storage", (double) moe_metrics.storage_misses },
+            { "moe_prefetch_requested_total", "MoE predictive prefetches requested", (double) moe_metrics.prefetch_requested },
+            { "moe_prefetch_useful_total", "MoE predictive prefetches used", (double) moe_metrics.prefetch_useful },
+            { "moe_prefetch_wasted_total", "MoE predictive prefetches not used", (double) moe_metrics.prefetch_wasted },
+            { "moe_prefetch_cancelled_total", "MoE predictive prefetches cancelled or overtaken by demand", (double) moe_metrics.prefetch_cancelled },
+            { "moe_evictions_total", "MoE cache evictions", (double) moe_metrics.evictions },
+            { "moe_storage_bytes_read_total", "Bytes read by the MoE storage tier", (double) moe_metrics.bytes_storage_read },
+            { "moe_host_to_gpu_bytes_total", "MoE bytes uploaded from host to GPU", (double) moe_metrics.bytes_host_to_gpu },
+            { "moe_gpu_to_host_bytes_total", "MoE bytes downloaded from GPU to host", (double) moe_metrics.bytes_gpu_to_host },
+            { "moe_gpu_to_gpu_bytes_total", "MoE bytes transferred between GPUs", (double) moe_metrics.bytes_gpu_to_gpu },
+            { "moe_storage_wait_milliseconds_total", "MoE storage prefetch time", moe_metrics.storage_wait_ms },
+            { "moe_transfer_wait_milliseconds_total", "MoE transfer wait time", moe_metrics.transfer_wait_ms },
+            { "moe_queue_wait_milliseconds_total", "MoE queue wait time", moe_metrics.queue_wait_ms },
+        });
+    }
+
+    std::vector<metric_item> gauges = {
         {
             "prompt_tokens_seconds",
             "Average prompt throughput in tokens/s",
@@ -1586,6 +1607,14 @@ std::string server_task_result_metrics::to_metrics() {
         },
     };
 
+    if (has_moe_metrics) {
+        gauges.insert(gauges.end(), {
+            { "moe_prefetch_pending", "MoE prefetch queue and in-flight depth", (double) moe_metrics.prefetch_pending },
+            { "moe_prediction_precision", "Useful divided by useful plus wasted prefetches", moe_metrics.prediction_precision },
+            { "moe_prediction_recall", "Useful prefetches divided by useful prefetches plus storage misses", moe_metrics.prediction_recall },
+        });
+    }
+
     std::stringstream prometheus;
 
     auto add_items = [&prometheus](const char * type, const std::vector<metric_item> & items) {
@@ -1598,6 +1627,16 @@ std::string server_task_result_metrics::to_metrics() {
 
     add_items("counter", counters);
     add_items("gauge",   gauges);
+
+    if (has_moe_metrics && moe_metrics.device_count > 0) {
+        prometheus << "# HELP llamacpp:moe_device_expert_executions_total"
+                      " Routed experts executed by each runtime GPU\n"
+                   << "# TYPE llamacpp:moe_device_expert_executions_total counter\n";
+        for (uint32_t i = 0; i < moe_metrics.device_count; ++i) {
+            prometheus << "llamacpp:moe_device_expert_executions_total{device=\""
+                       << i << "\"} " << moe_metrics.device_expert_executions[i] << "\n";
+        }
+    }
 
     // labeled counter: one time series per draft position
     if (!metrics.n_accepted_per_pos.empty()) {

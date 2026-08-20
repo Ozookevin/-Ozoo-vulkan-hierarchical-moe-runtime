@@ -92,6 +92,24 @@ struct llama_cross {
 
 struct llm_graph_params;
 
+// Decode-only persistent expert cache tensors. The tensors are allocated by
+// llama_context on a concrete backend and remain alive across graph reuse.
+struct llm_moe_cache_device_layer {
+    ggml_tensor * gate = nullptr;
+    ggml_tensor * up = nullptr;
+    ggml_tensor * down = nullptr;
+    uint32_t slots = 0;
+    uint32_t device_index = 0;
+    uint32_t experts_per_token = 0;
+};
+
+struct llm_moe_cache_layer {
+    ggml_tensor * original_gate = nullptr;
+    ggml_tensor * original_up = nullptr;
+    ggml_tensor * original_down = nullptr;
+    std::vector<llm_moe_cache_device_layer> devices;
+};
+
 //
 // llm_graph_input
 //
@@ -752,6 +770,7 @@ struct llm_graph_params {
     const llama_adapter_loras    * loras;
     const llama_memory_context_i * mctx;
     const llama_cross            * cross;
+    const std::vector<llm_moe_cache_layer> * moe_cache_layers = nullptr;
 
     std::map<llama_seq_id, llama_sampler *> samplers;
 
@@ -992,6 +1011,7 @@ struct llm_graph_context {
     const llama_adapter_loras    * loras;
     const llama_memory_context_i * mctx;
     const llama_cross            * cross;
+    const std::vector<llm_moe_cache_layer> * moe_cache_layers;
 
     std::map<llama_seq_id, llama_sampler *> samplers;
 

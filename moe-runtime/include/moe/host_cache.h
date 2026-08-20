@@ -24,7 +24,8 @@ public:
     // Admit an expert of `bytes`. If it does not fit, evicts via policy until it
     // does (or refuses if the expert alone exceeds capacity). Returns true on
     // admit; touching an already-resident expert records a hit.
-    bool admit(ExpertID id, uint64_t bytes, uint64_t token = 0);
+    bool admit(ExpertID id, uint64_t bytes, uint64_t token = 0,
+               std::vector<ExpertID> * evicted = nullptr);
 
     void touch(ExpertID id, uint64_t token);     // record a hit
     void evict(ExpertID id);

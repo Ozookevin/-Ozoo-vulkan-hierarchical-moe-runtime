@@ -8,6 +8,7 @@
 #include "llama-vocab.h"
 #include "llama-model-loader.h"
 #include "llama-moe.h"
+#include "moe/config.h"
 #include "llama-model-saver.h"
 #include "llama-model.h"
 
@@ -23,6 +24,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <sstream>
 #include <ctime>
 #include <stdexcept>
 #include <vector>
@@ -370,6 +373,20 @@ static std::pair<int, llama_model *> llama_model_load(struct gguf_context * meta
 
         if (params.moe_runtime) {
             model->moe_registry = llama_moe_build_registry(ml);
+            model->moe_model_path = fname;
+            model->moe_runtime_config = std::make_unique<moe::RuntimeConfig>(moe::Config::defaults());
+            if (params.moe_config && params.moe_config[0] != '\0') {
+                std::ifstream config_file(params.moe_config, std::ios::binary);
+                if (!config_file) {
+                    throw std::runtime_error(std::string("could not open MoE runtime config: ") + params.moe_config);
+                }
+                std::ostringstream config_text;
+                config_text << config_file.rdbuf();
+                std::string config_error;
+                if (!moe::Config().load(config_text.str(), *model->moe_runtime_config, config_error)) {
+                    throw std::runtime_error(std::string("invalid MoE runtime config: ") + config_error);
+                }
+            }
             const moe::ExpertRegistry * reg = model->moe_registry.get();
             if (reg && reg->total_experts() > 0) {
                 LLAMA_LOG_INFO("%s: moe-runtime discovered %zu routed experts across %u layers\n",

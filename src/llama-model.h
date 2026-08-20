@@ -18,7 +18,7 @@ struct llama_cparams;
 struct llama_ubatch;
 struct llama_model_loader;
 
-namespace moe { class ExpertRegistry; }
+namespace moe { class ExpertRegistry; struct RuntimeConfig; }
 
 // available models
 enum llm_type {
@@ -684,6 +684,8 @@ struct llama_model {
     // registry, populated at load time when llama_model_params::moe_runtime is
     // set. Nullptr otherwise.
     std::unique_ptr<moe::ExpertRegistry> moe_registry;
+    std::unique_ptr<moe::RuntimeConfig> moe_runtime_config;
+    std::string moe_model_path;
 
     explicit llama_model(const llama_model_params & params);
     virtual ~llama_model();

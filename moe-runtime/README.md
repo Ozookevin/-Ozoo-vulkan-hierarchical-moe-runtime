@@ -10,7 +10,7 @@ own sources so vanilla behavior is preserved and the feature stays opt-in
 (blueprint sections 58, 66). The full spec is the project blueprint; this README
 records what has actually been built.
 
-## Status — Milestone B (expert registry foundation)
+## Status — Milestones A–J (predictive tiering and secondary-GPU compute)
 
 Implemented and tested (pure C++17, no GPU / Vulkan dependency):
 
@@ -25,11 +25,33 @@ Implemented and tested (pure C++17, no GPU / Vulkan dependency):
 | Cost model + device affinity | `cost_model.*`, `device_affinity.*` | blueprint sections 16, 29–31, 40 |
 | Metrics / telemetry counters | `metrics.{h,cpp}` | blueprint section 52 |
 | Runtime config (YAML subset) | `config.{h,cpp}` | blueprint section 57 |
+| mmap storage tier | `mmap_storage.{h,cpp}` | bounded read-only GGUF-backed storage views |
+| persistent GPU slot metadata | `gpu_cache.{h,cpp}` | emergency reserve, pinned/executing protection, policy eviction |
+| runtime placement control plane | `runtime.{h,cpp}` | GPU → host → storage decision seam and metrics |
+| decode-time router observer | `router_observer.{h,cpp}` + `src/llama-context.cpp` | supported scheduler callback; caller callbacks are preserved |
+| persistent Vulkan expert cache | `src/llama-context.cpp`, `src/llama-graph.cpp` | per-device pools, bounded slots/layer, protected LRU eviction, host→GPU uploads, compact ID remap |
+| asynchronous predictive prefetch | `runtime.{h,cpp}` | bounded worker queue, age/depth controls, cancellation, useful/wasted accounting, queue/storage timing |
+| same-layer multi-GPU execution | `src/llama-context.cpp`, `src/llama-graph.cpp` | deterministic top-k partitioning, per-device weights, stable expert affinity, real Vulkan compute on each selected GPU |
+| native Tinker GUI | `tools/moe-tinker/tinker.py` | Vulkan discovery, placement/cache/predictor settings, auto-tuning, logs, OpenAI endpoint and local chat |
 | Synthetic test harness | `tests/synthetic_experts.h` | blueprint section 54, patterns A–E |
 
-Interfaces declared but deferred to later phases (no fake implementations):
-`compute_device.h` (Vulkan impl), `storage_backend.h` (mmap / io_uring),
-`transfer_request.h`.
+The placement control plane is attached to the real llama context and router
+events drive actual decode-time Vulkan cache placement. Host-resident packed
+gate/up/down expert slices are copied into bounded persistent Vulkan slots; a
+post-router graph barrier preserves the authoritative router weights while a
+scheduled CPU remap supplies compact slot IDs to `mul_mat_id`. Prefill remains
+on llama.cpp's stock path. Cache size is configured with
+`moe.cache.slots_per_layer` (`0` selects an automatic bounded cache sized from
+the model's routed top-k; use a positive value for an explicit slot count).
+
+CPU-mapped GGUF experts begin storage-authoritative, enter the configured
+bounded host-RAM cache on first router use, and return to the mmap/SSD tier when
+host LRU evicts them. Persistent cache pools can split the selected experts
+from one layer across multiple Vulkan devices. Relative `expert_weight`
+settings control each device's top-k work share, while stable affinity prefers
+an already-resident copy. Predictor output is consumed by a bounded
+asynchronous page-prefetch worker; stale or superseded work is cancelled and
+never changes router output.
 
 ### Loader integration (wired, opt-in)
 
@@ -38,6 +60,9 @@ Expert discovery is now wired into llama.cpp's real model loader:
 - `--moe-runtime` (plumbed through `llama_model_params::moe_runtime` →
   `common_params` → CLI args) is the opt-in switch; vanilla behavior is
   unchanged when it is off.
+- `--moe-config FNAME` loads the runtime YAML and enables the runtime. The
+  tinker GUI generates this file and exposes cache, host, storage, predictor,
+  device-role, reserve, and telemetry settings.
 - `src/llama-moe.{h,cpp}` (`llama_moe_build_registry`) iterates the loader's
   populated `weights_map` (name → file offset → bytes → ggml quant type + shape)
   and feeds each tensor through `discover_experts_in_tensor()`. Both routed-expert
@@ -48,11 +73,11 @@ Expert discovery is now wired into llama.cpp's real model loader:
 - `llama_model_load` populates `llama_model::moe_registry` after
   `load_tensors` when the flag is set, and logs a summary (expert/layer count).
 
-Verified: `llama` builds CPU-only with `moe_runtime` linked; `test_discovery`
-pins the discovery contract; and an end-to-end run on a real
-Qwen1.5-MoE-A2.7B GGUF reports `1440 routed experts across 24 layers`
-(24 layers × 60 experts) and produces byte-identical generated text with and
-without `--moe-runtime` (`moe-runtime/scripts/deterministic_test.sh`).
+Verified on a real Qwen1.5-MoE-A2.7B GGUF: 1440 routed experts across 24
+layers; dual-GPU Vulkan CLI and server inference; OpenAI-compatible chat;
+Prometheus router/cache/transfer metrics; and exact generated-output agreement
+between compact 8/16/32-slot caches and a 60-slot identity cache across
+multiple deterministic prompts. The standalone runtime suite has 9 tests.
 
 ## Build & test
 
@@ -77,20 +102,21 @@ structures, registry + discovery, cache policies, predictor, synthetic harness.
    legacy per-expert split (`ffn_*_exps.{E}.weight`), and `_shexp` shared
    experts. Verified on Qwen1.5-MoE-A2.7B: **1440 routed experts across 24
    layers**; deterministic test confirms identical output with the flag on/off.
-2. **Add router instrumentation** (decode-time selected-expert readback) — next
-   step. The registry is the current "tracking" surface; value readback of the
-   I32 `selected_experts` tensor was attempted but reverted: marking 24 I32
-   graph intermediates as outputs (`ggml_build_forward_expand`) corrupted
-   gallocr's buffer allocation (STATUS_HEAP_CORRUPTION, repeating expert IDs
-   across layers). A follow-up should read the IDs via a different channel
-   (e.g. a dedicated eval callback, or recording from the F32 router `weights`
-   tensor that is already a proper graph output), validated against a real MoE
-   GGUF model — and, for the full target, a Vulkan SDK build.
-3. **Vulkan physical-device enumeration** (Phase 1) + capability reporting.
-4. **`ComputeDevice` Vulkan implementation** + static multi-GPU placement
-   (Phases 2, 6) — the first major correctness milestone.
-5. VRAM pool, persistent expert slots, host cache wiring, storage tier,
-   prediction — per sections 14–63.
+2. **Router instrumentation** — done through the supported scheduler eval
+   callback; real selected experts train the transition predictor and update
+   telemetry without marking graph intermediates as outputs.
+3. **Vulkan device enumeration and multi-GPU resident execution** — done via
+   llama.cpp backend devices and configurable ordered device/split settings.
+4. **Decode-time persistent cache** — done for packed host-resident experts,
+   including per-device pools that follow the configured layer split, compact
+   remap, guarded LRU, and bounded mmap/SSD → RAM → Vulkan transitions.
+5. **Predictive async prefetch** — done, including bounded queueing,
+   cancellation, age limits, useful/wasted counts and storage timing.
+6. **Per-expert multi-GPU placement** — done for the eligible packed,
+   separate-gate/up SILU decode path; unsupported graph variants safely retain
+   llama.cpp's stock execution path.
+7. **Next:** complete adaptive reserve/thrash/phase tuning, trace export,
+   fault-injection coverage, and oversized-model acceptance testing.
 
 ## Design rules (from the blueprint)
 

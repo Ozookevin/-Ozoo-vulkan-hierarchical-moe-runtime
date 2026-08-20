@@ -340,6 +340,7 @@ extern "C" {
         bool no_alloc;        // only load metadata and simulate memory allocations
         bool load_mtp;        // whether to load MTP layers
         bool moe_runtime;     // enable the experimental hierarchical MoE runtime (opt-in)
+        const char * moe_config; // optional hierarchical MoE runtime YAML configuration
     };
 
     struct llama_sampler_seq_config {
@@ -1580,6 +1581,36 @@ extern "C" {
 
         int32_t n_sample;   // number of sampled tokens
     };
+
+    // Experimental hierarchical MoE runtime counters. Returns false when the
+    // model was not loaded with --moe-runtime / --moe-config.
+    struct llama_moe_runtime_metrics {
+        uint64_t router_events;
+        uint64_t gpu_hits;
+        uint64_t ram_hits;
+        uint64_t storage_misses;
+        uint64_t prefetch_requested;
+        uint64_t prefetch_useful;
+        uint64_t prefetch_wasted;
+        uint64_t prefetch_cancelled;
+        uint64_t prefetch_pending;
+        uint64_t evictions;
+        uint64_t bytes_storage_read;
+        uint64_t bytes_host_to_gpu;
+        uint64_t bytes_gpu_to_host;
+        uint64_t bytes_gpu_to_gpu;
+        double storage_wait_ms;
+        double transfer_wait_ms;
+        double queue_wait_ms;
+        double prediction_precision;
+        double prediction_recall;
+        uint32_t device_count;
+        uint64_t device_expert_executions[16];
+    };
+
+    LLAMA_API bool llama_context_get_moe_metrics(
+            const struct llama_context * ctx,
+            struct llama_moe_runtime_metrics * metrics);
 
     LLAMA_API struct llama_perf_context_data llama_perf_context      (const struct llama_context * ctx);
     LLAMA_API void                           llama_perf_context_print(const struct llama_context * ctx);

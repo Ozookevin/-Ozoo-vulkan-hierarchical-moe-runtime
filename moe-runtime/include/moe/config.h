@@ -12,18 +12,31 @@ struct DeviceOverride {
     int id = -1;
     std::string role;               // "primary", "secondary", ...
     uint64_t reserve_vram_mb = 0;
+    uint64_t expert_weight = 1;     // relative decode-time expert work share; 0 disables execution
 };
 
 struct SchedulerConfig { std::string policy = "adaptive"; };
-struct PredictorConfig { std::string type = "transition"; int lookahead_layers = 2; };
-struct CacheConfig { std::string policy = "predictive_lru"; };
+struct PredictorConfig {
+    std::string type = "transition";
+    uint64_t top_k = 0; // 0 = use the model's routed top-k
+    int lookahead_layers = 2;
+    uint64_t max_queue_depth = 64;
+    uint64_t max_age_events = 8;
+};
+struct CacheConfig {
+    std::string policy = "predictive_lru";
+    uint64_t slots_per_layer = 16;
+};
 struct DevicesConfig {
     bool auto_discover = true;
     std::vector<DeviceOverride> overrides;
 };
 struct HostCacheConfig { uint64_t max_gb = 64; };
-struct StorageConfig { std::string backend = "mmap"; };
-struct TelemetryConfig { bool enabled = true; };
+struct StorageConfig {
+    std::string backend = "mmap";
+    std::string path; // empty means the loaded GGUF path
+};
+struct TelemetryConfig { bool enabled = true; std::string trace_path; };
 
 struct MoEConfig {
     bool enabled = true;

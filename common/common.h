@@ -572,6 +572,7 @@ struct common_params {
     bool no_extra_bufts    = false; // disable extra buffer types (used for weight repacking)
     bool no_host           = false; // bypass host buffer allowing extra buffers to be used
     bool moe_runtime       = false; // enable the experimental hierarchical MoE runtime (expert registry + tracking)
+    std::string moe_config;         // optional hierarchical MoE runtime YAML configuration
 
     bool single_turn       = false; // single turn chat conversation
 

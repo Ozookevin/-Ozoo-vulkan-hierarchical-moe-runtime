@@ -1688,6 +1688,7 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
     mparams.no_alloc                    = params.no_alloc;
     mparams.load_mtp                    = std::find(params.speculative.types.begin(), params.speculative.types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
     mparams.moe_runtime                 = params.moe_runtime;
+    mparams.moe_config                  = params.moe_config.empty() ? nullptr : params.moe_config.c_str();
 
     return mparams;
 }

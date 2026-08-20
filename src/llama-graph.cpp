@@ -15,6 +15,7 @@
 #include "llama-memory-hybrid-iswa.h"
 #include "llama-memory-recurrent.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstring>
@@ -22,6 +23,17 @@
 #include <sstream>
 #include <string>
 #include <unordered_set>
+
+static void llm_moe_cache_ids_after_barrier(
+        ggml_tensor * dst, const ggml_tensor * ids, const ggml_tensor * barrier,
+        int ith, int nth, void * userdata) {
+    GGML_UNUSED(barrier);
+    GGML_UNUSED(nth);
+    GGML_UNUSED(userdata);
+    if (ith == 0) {
+        memcpy(dst->data, ids->data, ggml_nbytes(ids));
+    }
+}
 
 // dedup helpers
 
@@ -1462,6 +1474,7 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
     loras            (params.loras),
     mctx             (params.mctx),
     cross            (params.cross),
+    moe_cache_layers (params.moe_cache_layers),
     samplers         (params.samplers),
     cb_func          (params.cb),
     res              (params.res),
@@ -2087,6 +2100,119 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         cb(cur, "ffn_moe_weighted", il);
     }
 
+    ggml_tensor * selected_experts_exec = selected_experts;
+    if (n_tokens == 1 && il >= 0 && moe_cache_layers &&
+            static_cast<size_t>(il) < moe_cache_layers->size()) {
+        const auto & cache = (*moe_cache_layers)[il];
+        const bool devices_ready = !cache.devices.empty() && std::all_of(
+                cache.devices.begin(), cache.devices.end(),
+                [n_expert_used](const llm_moe_cache_device_layer & device_layer) {
+                    return device_layer.slots >= static_cast<uint32_t>(n_expert_used) &&
+                            device_layer.experts_per_token > 0 &&
+                            device_layer.gate && device_layer.up && device_layer.down;
+                });
+        const bool cache_eligible = devices_ready &&
+                (type_op == LLM_FFN_SILU || type_op == LLM_FFN_SWIGLU_OAI_MOE) &&
+                !weight_before_ffn &&
+                (type_op == LLM_FFN_SWIGLU_OAI_MOE || hparams.swiglu_clamp_exp[il] <= 1e-6f) &&
+                gate_up_exps == nullptr && gate_up_exps_b == nullptr &&
+                gate_inp_b == nullptr && up_exps_b == nullptr && gate_exps_b == nullptr &&
+                down_exps_b == nullptr && exp_probs_b == nullptr &&
+                up_exps_s == nullptr && gate_exps_s == nullptr && down_exps_s == nullptr &&
+                loras->empty() &&
+                gate_exps == cache.original_gate && up_exps == cache.original_up &&
+                down_exps == cache.original_down;
+        if (devices_ready && type_op == LLM_FFN_SWIGLU_OAI_MOE && !cache_eligible) {
+            LLAMA_LOG_DEBUG("%s: GPT-OSS MoE cache ineligible at layer %d: "
+                    "gate_up=%d gate_bias=%d up_bias=%d down_bias=%d router_bias=%d "
+                    "scales=%d/%d/%d loras=%d\n", __func__, il,
+                    gate_up_exps != nullptr || gate_up_exps_b != nullptr,
+                    gate_exps_b != nullptr, up_exps_b != nullptr, down_exps_b != nullptr,
+                    gate_inp_b != nullptr, up_exps_s != nullptr, gate_exps_s != nullptr,
+                    down_exps_s != nullptr, !loras->empty());
+        }
+        if (cache_eligible) {
+            // Materialize a tiny tensor so the scheduler has an allocator-owned
+            // callback point after router weights are complete and before the
+            // cached expert operations are appended to the graph.
+            ggml_tensor * cache_barrier = ggml_cont(ctx0, weights);
+            cb(cache_barrier, "ffn_moe_cache_barrier", il);
+            ggml_build_forward_expand(gf, cache_barrier);
+
+            std::vector<ggml_tensor *> branch_outputs;
+            branch_outputs.reserve(cache.devices.size());
+            for (const auto & device_layer : cache.devices) {
+                ggml_tensor * cache_ids = ggml_new_tensor_2d(
+                        ctx0, GGML_TYPE_I32, device_layer.experts_per_token, n_tokens);
+                ggml_set_input(cache_ids);
+                cb(cache_ids, "ffn_moe_cache_ids", il);
+                ggml_format_name(cache_ids, "ffn_moe_cache_ids-%d-%u", il, device_layer.device_index);
+                ggml_tensor * branch_ids = ggml_map_custom2(
+                        ctx0, cache_ids, cache_barrier,
+                        llm_moe_cache_ids_after_barrier, 1, nullptr);
+                cb(branch_ids, "ffn_moe_cache_ids_ready", il);
+                ggml_format_name(branch_ids, "ffn_moe_cache_ids_ready-%d-%u", il, device_layer.device_index);
+
+                ggml_tensor * cache_weights = ggml_new_tensor_3d(
+                        ctx0, GGML_TYPE_F32, 1, device_layer.experts_per_token, n_tokens);
+                ggml_set_input(cache_weights);
+                cb(cache_weights, "ffn_moe_cache_weights", il);
+                ggml_format_name(cache_weights, "ffn_moe_cache_weights-%d-%u", il, device_layer.device_index);
+                ggml_tensor * branch_weights = ggml_map_custom2(
+                        ctx0, cache_weights, cache_barrier,
+                        llm_moe_cache_ids_after_barrier, 1, nullptr);
+                cb(branch_weights, "ffn_moe_cache_weights_ready", il);
+                ggml_format_name(branch_weights, "ffn_moe_cache_weights_ready-%d-%u", il, device_layer.device_index);
+
+                ggml_tensor * branch_up = build_lora_mm_id(device_layer.up, cur, branch_ids, nullptr);
+                cb(branch_up, "ffn_moe_cache_up", il);
+                ggml_format_name(branch_up, "ffn_moe_cache_up-%d-%u", il, device_layer.device_index);
+                ggml_tensor * branch_gate = build_lora_mm_id(device_layer.gate, cur, branch_ids, nullptr);
+                cb(branch_gate, "ffn_moe_cache_gate", il);
+                ggml_format_name(branch_gate, "ffn_moe_cache_gate-%d-%u", il, device_layer.device_index);
+                ggml_tensor * branch_cur = nullptr;
+                if (type_op == LLM_FFN_SWIGLU_OAI_MOE) {
+                    // GPT-OSS uses the OpenAI SwiGLU variant; keep the same
+                    // constants as the ordinary MoE path below.
+                    branch_cur = ggml_swiglu_oai(ctx0, branch_gate, branch_up,
+                            1.702f, 7.0f);
+                } else {
+                    branch_cur = ggml_swiglu_split(ctx0, branch_gate, branch_up);
+                }
+                cb(branch_cur, "ffn_moe_cache_swiglu", il);
+                ggml_tensor * branch_experts = build_lora_mm_id(
+                        device_layer.down, branch_cur, branch_ids, nullptr);
+                cb(branch_experts, "ffn_moe_cache_down", il);
+                ggml_format_name(branch_experts, "ffn_moe_cache_down-%d-%u", il, device_layer.device_index);
+                branch_experts = ggml_mul(ctx0, branch_experts, branch_weights);
+                cb(branch_experts, "ffn_moe_cache_weighted", il);
+                ggml_build_forward_expand(gf, branch_experts);
+
+                std::vector<ggml_tensor *> branch_views(device_layer.experts_per_token);
+                for (uint32_t i = 0; i < device_layer.experts_per_token; ++i) {
+                    branch_views[i] = ggml_view_2d(ctx0, branch_experts, n_embd, n_tokens,
+                            branch_experts->nb[2], i * branch_experts->nb[1]);
+                    ggml_build_forward_expand(gf, branch_views[i]);
+                }
+                ggml_tensor * branch_out = branch_views.front();
+                for (uint32_t i = 1; i < device_layer.experts_per_token; ++i) {
+                    branch_out = ggml_add(ctx0, branch_out, branch_views[i]);
+                    ggml_build_forward_expand(gf, branch_out);
+                }
+                if (device_layer.experts_per_token == 1) branch_out = ggml_cont(ctx0, branch_out);
+                branch_outputs.push_back(branch_out);
+            }
+
+            ggml_tensor * cached_out = branch_outputs.front();
+            for (size_t branch = 1; branch < branch_outputs.size(); ++branch) {
+                cached_out = ggml_add(ctx0, cached_out, branch_outputs[branch]);
+                ggml_build_forward_expand(gf, cached_out);
+            }
+            cb(cached_out, "ffn_moe_out", il);
+            return cached_out;
+        }
+    }
+
     ggml_tensor * up = nullptr;
     ggml_tensor * experts = nullptr;
 
@@ -2111,7 +2237,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         cb(up, "ffn_moe_up", il);
     } else {
         // separate gate and up path
-        up = build_lora_mm_id(up_exps, cur, selected_experts, up_exps_s); // [n_ff, n_expert_used, n_tokens]
+        up = build_lora_mm_id(up_exps, cur, selected_experts_exec, up_exps_s); // [n_ff, n_expert_used, n_tokens]
         cb(up, "ffn_moe_up", il);
 
         if (up_exps_s) {
@@ -2124,7 +2250,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         }
 
         if (gate_exps) {
-            cur = build_lora_mm_id(gate_exps, cur, selected_experts, gate_exps_s); // [n_ff, n_expert_used, n_tokens]
+            cur = build_lora_mm_id(gate_exps, cur, selected_experts_exec, gate_exps_s); // [n_ff, n_expert_used, n_tokens]
             cb(cur, "ffn_moe_gate", il);
         } else {
             cur = up;
@@ -2228,7 +2354,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             GGML_ABORT("fatal error");
     }
 
-    experts = build_lora_mm_id(down_exps, cur, selected_experts, down_exps_s); // [n_embd, n_expert_used, n_tokens]
+    experts = build_lora_mm_id(down_exps, cur, selected_experts_exec, down_exps_s); // [n_embd, n_expert_used, n_tokens]
     cb(experts, "ffn_moe_down", il);
 
     if (down_exps_s) {

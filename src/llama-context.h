@@ -11,7 +11,12 @@
 #include "ggml-cpp.h"
 #include "ggml-opt.h"
 
+#include "moe/router_observer.h"
+#include "moe/runtime.h"
+
 #include <map>
+#include <memory>
+#include <unordered_set>
 #include <vector>
 
 struct llama_model;
@@ -186,6 +191,7 @@ struct llama_context {
 
     llama_perf_context_data perf_get_data() const;
     void perf_reset();
+    bool get_moe_metrics(llama_moe_runtime_metrics & out) const;
 
     llama_memory_breakdown memory_breakdown() const;
 
@@ -217,6 +223,13 @@ struct llama_context {
             int64_t                          t_loop_start);
 
 private:
+    static bool eval_callback_dispatch(ggml_tensor * tensor, bool ask, void * user_data);
+    bool eval_callback(ggml_tensor * tensor, bool ask);
+    void observe_moe_router(ggml_tensor * tensor);
+    void init_moe_cache();
+    void update_moe_cache(uint32_t layer, const std::vector<int32_t> & expert_ids,
+                          const ggml_tensor * router_weights);
+
     //
     // output
     //
@@ -342,6 +355,31 @@ private:
     std::vector<swap_info> output_swaps;
 
     ggml_backend_sched_ptr sched;
+
+    // Opt-in decode-time router telemetry. It is created only when the model
+    // has an MoE registry, so vanilla graph execution keeps its prior callback.
+    std::unique_ptr<moe::RouterObserver> moe_router_observer;
+    std::unique_ptr<moe::RuntimeController> moe_runtime_controller;
+    std::unordered_set<ggml_tensor *> eval_callback_pending;
+    uint64_t moe_router_event_index = 0;
+
+    struct moe_cache_state {
+        std::vector<int32_t> slot_expert;
+        std::vector<int32_t> expert_slot;
+        std::vector<uint64_t> last_used;
+        uint64_t clock = 0;
+    };
+    struct moe_cache_device_pool {
+        ggml_backend_dev_t dev = nullptr;
+        ggml_context_ptr ctx;
+        ggml_backend_buffer_ptr buffer;
+        ggml_backend_buffer_ptr staging_buffer;
+    };
+    std::vector<llm_moe_cache_layer> moe_cache_layers;
+    std::vector<std::vector<moe_cache_state>> moe_cache_states;
+    std::vector<std::vector<int32_t>> moe_pending_router_ids;
+    std::vector<moe_cache_device_pool> moe_cache_device_pools;
+    std::vector<uint64_t> moe_device_expert_executions;
 
     bool sched_need_reserve = true;
 

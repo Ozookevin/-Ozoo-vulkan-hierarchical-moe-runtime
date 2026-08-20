@@ -41,6 +41,7 @@ public:
     uint32_t expert_count(uint32_t layer) const;  // distinct experts in layer
     uint32_t layer_count() const;                 // distinct layers seen
     size_t   total_experts() const;
+    const std::vector<ExpertMetadata> & all() const { return experts_; }
 
     // Residency bookkeeping used by cache/scheduler.
     void record_access(ExpertID id, uint64_t token);
